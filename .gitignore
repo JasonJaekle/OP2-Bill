@@ -1,0 +1,9 @@
+# Python virtual environment (large, machine-specific, regenerable)
+.venv/
+
+# Python bytecode cache
+__pycache__/
+*.pyc
+
+# Camera snapshot (regenerated at runtime)
+camera_snapshot.jpg

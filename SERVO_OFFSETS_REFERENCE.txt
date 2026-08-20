@@ -1,0 +1,137 @@
+=============================================
+  BILL SERVO / WALKING OFFSETS - REFERENCE
+=============================================
+Generated: 2026-08-20
+Purpose:   Redundant, human-readable record of the tuned offset values
+           so they can be manually re-entered into config.ini if the
+           file is ever lost, corrupted, or wiped on Bill.
+
+SOURCE OF TRUTH
+---------------
+Primary file: config.ini (this project folder)
+Deployed to:  /robotis/Data/config.ini on Bill
+Loaded by:    Walking::LoadINISettings() / Head::LoadINISettings() in
+              bill_control_server.cpp at server startup
+
+VERIFIED AGAINST LIVE HARDWARE
+-------------------------------
+These values were confirmed as the ACTUAL running parameters on Bill via
+the "Walking Parameters (at log start)" header written into the walk
+log CSVs during yesterday's final test session:
+  logs/walk_20260819_130249.csv  (13:02:49)
+  logs/walk_20260819_131330.csv  (13:13:30 - last walk test of the day)
+Both logs show identical values to config.ini below, confirming no
+drift between the tuned file and what was actually loaded on Bill.
+
+A byte-identical backup copy was also saved as:
+  config_backup_pre_launch_test_20260820_091518.ini
+(SHA256 matches config.ini as of 2026-08-20, before the first script
+run with the fixed launch_bill.ps1.)
+
+WALKING CONFIG OFFSETS (tuned, in use)
+---------------------------------------
+x_offset                    = -10.0
+y_offset                    = 5.0
+z_offset                    = 20.0
+roll_offset                 = 0.0
+pitch_offset                = 0.0
+yaw_offset                  = 1.5     ; corrects rightward drift at source
+hip_pitch_offset            = 10.0    ; reduced forward lean for kick stability
+pelvis_offset               = 4.0     ; better weight transfer symmetry
+
+WALKING CONFIG - OTHER TUNED PARAMETERS
+-----------------------------------------
+period_time                 = 550.0   ; faster gait cycle (~9% speed increase)
+dsp_ratio                   = 0.10
+step_forward_back_ratio     = 0.28
+foot_height                 = 30.0    ; reduced foot lift, cuts knee load ~25%
+swing_right_left            = 18.0    ; less lateral sway
+swing_top_down              = 5.0
+arm_swing_gain              = 1.10    ; counter-balance, reduced from 1.50
+balance_knee_gain           = 0.30
+balance_ankle_pitch_gain    = 1.20    ; stronger pitch correction
+balance_hip_roll_gain       = 0.50
+balance_ankle_roll_gain     = 1.00
+p_gain                      = 32
+i_gain                      = 0
+d_gain                      = 0
+
+HEAD PAN/TILT (unchanged from framework defaults except top_limit)
+--------------------------------------------------------------------
+top_limit       = 110.0   ; extended for upward look (framework default was 40)
+bottom_limit    = -25.0
+left_limit      = 80.0
+right_limit     = -80.0
+pan_home        = 0.0
+tilt_home       = -30.0
+
+*** CRITICAL: PER-SERVO JOINT CALIBRATION OFFSETS ***
+--------------------------------------------------------
+This is the "[Offset]" section - THE MOST IMPORTANT PART TO PRESERVE.
+Discovered on 2026-08-20 when pulling Bill's LIVE config.ini for a
+diff check: this section did NOT exist anywhere in the project's local
+config.ini. It only existed on Bill itself. Loaded by
+MotionManager::LoadINISettings() (bill_control_server.cpp line 521),
+which adds these raw tick values directly to EVERY goal position sent
+to that joint on every control cycle:
+    param = GetValue(id) + m_Offset[id]
+(see bill_system_backup/robotis/Framework/src/motion/MotionManager.cpp)
+
+This is per-servo mechanical/horn-alignment trim, in raw Dynamixel
+ticks (0.088 deg/tick), 1 unit per servo ID 1-20. Values pulled live
+from Bill on 2026-08-20 (see config_LIVE_from_bill_20260820.ini):
+
+  [Offset]
+  ID_01=0     (R_SH_P)
+  ID_02=0     (L_SH_P)
+  ID_03=0     (R_SH_R)
+  ID_04=0     (L_SH_R)
+  ID_05=0     (R_ELB)
+  ID_06=0     (L_ELB)
+  ID_07=0     (R_HIP_Y)
+  ID_08=0     (L_HIP_Y)
+  ID_09=0     (R_HIP_R)
+  ID_10=0     (L_HIP_R)
+  ID_11=94    (R_HIP_P)   <- non-zero, right hip pitch trim (~8.3 deg)
+  ID_12=0     (L_HIP_P)
+  ID_13=0     (R_KNEE)
+  ID_14=0     (L_KNEE)
+  ID_15=190   (R_ANK_P)   <- non-zero, right ankle pitch trim (~16.7 deg)
+  ID_16=0     (L_ANK_P)
+  ID_17=0     (R_ANK_R)
+  ID_18=0     (L_ANK_R)
+  ID_19=0     (HEAD_P)
+  ID_20=0     (HEAD_T)
+
+This section has now been added to the project's config.ini (2026-08-20)
+so it is no longer missing from the source-controlled file. If Bill's
+config.ini is ever rebuilt from scratch, this [Offset] section MUST be
+included or Bill's right hip/ankle pitch calibration will be lost and
+his stance/walk will be off-balance again.
+
+PRE-TUNING BASELINE (for comparison / rollback reference only)
+------------------------------------------------------------------
+See config_baseline.ini for the original, untuned values measured
+2026-07-16. Do NOT deploy this to Bill unless intentionally reverting
+all walking tuning.
+  x_offset=-10.0  y_offset=5.0  z_offset=20.0
+  yaw_offset=0.0  hip_pitch_offset=13.0  pelvis_offset=3.0
+  period_time=600.0  foot_height=40.0  swing_right_left=20.0
+  arm_swing_gain=1.50  balance_ankle_pitch_gain=0.90
+
+HOW TO MANUALLY RESTORE THESE OFFSETS
+----------------------------------------
+1. Edit config.ini in this project folder, setting the "tuned" values
+   above under [Walking Config].
+2. SSH to Bill and copy it into place:
+     scp -o PubkeyAcceptedAlgorithms=+ssh-rsa -o HostkeyAlgorithms=+ssh-rsa \
+       config.ini robotis@192.168.123.1:/robotis/Data/config.ini
+3. Restart bill_control (or re-run launch_bill.ps1) so
+   Walking::LoadINISettings() picks up the restored values.
+
+NOTE ON launch_bill.ps1
+-------------------------
+As of 2026-08-20, launch_bill.ps1 no longer deploys config.ini to Bill
+on every run. It only verifies that /robotis/Data/config.ini exists on
+Bill and aborts if it is missing, so these tuned offsets are preserved
+across restarts instead of being overwritten by the PC's copy.

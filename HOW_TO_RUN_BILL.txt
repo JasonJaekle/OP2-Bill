@@ -1,0 +1,97 @@
+=============================================
+  HOW TO RUN BILL (ROBOTIS-OP2)
+=============================================
+
+WHAT YOU NEED
+-------------
+- Bill (powered on, Ethernet cable plugged in)
+- Your Windows PC (on the same network switch as Bill)
+- This project folder open in VS Code
+
+
+STEP 1: POWER ON BILL
+----------------------
+- Flip the power switch on Bill's back
+- Wait ~30 seconds for him to boot up
+- His chest LED will glow when ready
+
+
+STEP 2: NETWORK CONNECTION
+--------------------------
+- Bill is on a direct Ethernet link to your PC
+- Your PC Ethernet must be set to: 192.168.123.100
+- Bill's IP is: 192.168.123.1
+- You should be able to ping him: ping 192.168.123.1
+
+
+STEP 3: SSH INTO BILL AND START THE SERVER
+------------------------------------------
+Open a terminal in VS Code and run:
+
+  ssh -t -o PubkeyAcceptedAlgorithms=+ssh-rsa -o HostkeyAlgorithms=+ssh-rsa robotis@192.168.123.1
+
+Password: 111111
+
+Once logged in, kill the demo and start the server:
+
+  sudo killdemo all
+  sudo /home/robotis/bill_control/bill_control
+
+You should see:
+  === Bill Control Server ===
+  [OK] Motion Manager initialized
+  [OK] Listening on port 5555
+  === Ready for commands ===
+
+Leave this terminal open (the server runs in the foreground).
+
+
+STEP 4: LAUNCH THE GUI ON YOUR PC
+----------------------------------
+Open a NEW terminal in VS Code and run:
+
+  python bill_gui.py
+
+The GUI window will open with:
+- Action buttons (Stand, Sit, Bow, Kick, etc.)
+- D-pad for walking
+- Head control sliders
+- Voice clips play automatically with matching actions
+
+
+THAT'S IT!
+----------
+Click buttons in the GUI to control Bill. He'll move AND talk.
+
+
+TROUBLESHOOTING
+---------------
+"Connection refused" in GUI:
+  -> The server isn't running. Go back to Step 3.
+
+"Permission denied" on SSH:
+  -> Password is: 111111
+
+Server says "FATAL: Cannot initialize Motion Manager":
+  -> Kill the demo first: sudo killdemo all
+
+Bill won't respond to commands:
+  -> Make sure only ONE server is running.
+  -> Kill extras: sudo killall bill_control
+
+Want to stop the server:
+  -> Press Ctrl+C in the SSH terminal running the server.
+
+
+QUICK REFERENCE
+---------------
+Bill's IP:          192.168.123.1
+PC Ethernet IP:     192.168.123.100
+SSH user/pass:      robotis / 111111
+Server script:      ~/bill_control/bill_control (on Bill)
+GUI script:         bill_gui.py (on your PC, this folder)
+Server port:        5555 (TCP)
+Voice files:        /robotis/Data/mp3/ (on Bill)
+
+SSH shortcut (from this folder):
+  ssh -o PubkeyAcceptedAlgorithms=+ssh-rsa -o HostkeyAlgorithms=+ssh-rsa robotis@192.168.123.1
