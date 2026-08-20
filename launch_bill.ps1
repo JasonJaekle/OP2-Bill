@@ -23,7 +23,7 @@ $ErrorActionPreference = "Stop"
 
 # Configuration
 $BillIPEthernet = "192.168.123.1"
-$BillIPWifi = "192.168.50.107"
+$BillIPWifi = "10.0.2.100"
 $BillUser = "robotis"
 $BillPass = "111111"
 $SSHOpts = @("-o", "PubkeyAcceptedAlgorithms=+ssh-rsa", "-o", "HostkeyAlgorithms=+ssh-rsa", "-o", "StrictHostKeyChecking=no")

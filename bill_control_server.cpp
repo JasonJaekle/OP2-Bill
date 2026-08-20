@@ -28,6 +28,8 @@
  *   LOG_PARAMS         - dump current walking parameters
  *   SERVO_CHECK        - read torque/position/load from all servos
  *   TORQUE_ON          - force-enable torque on all servos
+ *   MIC_CHECK          - read raw CM-740 mic ADC registers (left/right,
+ *                        0-1023 waveform samples) - diagnostic only
  */
 
 #include <stdio.h>
@@ -456,6 +458,20 @@ void handle_command(int client_fd, char *cmd) {
             snprintf(response, sizeof(response), "OK: voltage=%.1f percent=%d\n", voltage, percent);
         } else {
             snprintf(response, sizeof(response), "ERR: cannot read voltage\n");
+        }
+        send_response(client_fd, response);
+
+    } else if (strcmp(cmd, "MIC_CHECK") == 0) {
+        // Temporary diagnostic: read raw CM-740 mic ADC registers to
+        // confirm whether the hardware mics respond to sound. Not part of
+        // the permanent command set.
+        int mic_l = 0, mic_r = 0, error = 0;
+        bool ok_l = cm730.ReadWord(CM730::ID_CM, CM730::P_LEFT_MIC_L, &mic_l, &error) == CM730::SUCCESS;
+        bool ok_r = cm730.ReadWord(CM730::ID_CM, CM730::P_RIGHT_MIC_L, &mic_r, &error) == CM730::SUCCESS;
+        if (ok_l || ok_r) {
+            snprintf(response, sizeof(response), "OK: mic_left=%d mic_right=%d\n", mic_l, mic_r);
+        } else {
+            snprintf(response, sizeof(response), "ERR: cannot read mic registers\n");
         }
         send_response(client_fd, response);
 

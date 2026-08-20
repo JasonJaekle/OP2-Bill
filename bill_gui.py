@@ -42,7 +42,7 @@ except ImportError:
 
 # Connection settings
 BILL_IP_ETHERNET = "192.168.123.1"   # Direct Ethernet (preferred)
-BILL_IP_WIFI = "192.168.50.107"      # WiFi fallback
+BILL_IP_WIFI = "10.0.2.100"           # WiFi fallback (marsden-lab network)
 BILL_IP = BILL_IP_ETHERNET           # Default
 CONTROL_PORT = 5555
 CAMERA_PORT = 8080
@@ -99,18 +99,30 @@ FACE_GREETINGS = {
 }
 FACE_GREETING_COOLDOWN = 30  # seconds before re-greeting same person
 
-# Face tracking: proportional control gains for head movement. Tuned
-# against a 640x480 reference frame; actual tracking errors are rescaled
-# into this reference pixel space (see FACE_TRACK_REFERENCE_W/H) before
-# gain/deadzone are applied, so tracking stays correctly calibrated
-# regardless of the camera's real capture resolution or the current
-# zoom crop size (both now vary - see CAPTURE_WIDTH/HEIGHT in
-# cam_stream.py and the auto-zoom feature below).
-FACE_TRACK_PAN_GAIN = 0.3   # degrees per (reference-space) pixel of error
-FACE_TRACK_TILT_GAIN = 0.25
-FACE_TRACK_DEADZONE = 30    # (reference-space) pixels from center before tracking kicks in
-FACE_TRACK_REFERENCE_W = 640.0
-FACE_TRACK_REFERENCE_H = 480.0
+# Head-steering: proportional control gains for head movement, used by
+# body tracking (see below). Tuned against a 640x480 reference frame;
+# actual tracking errors are rescaled into this reference pixel space (see
+# HEAD_TRACK_REFERENCE_W/H) before gain/deadzone are applied, so tracking
+# stays correctly calibrated regardless of the camera's real capture
+# resolution or the current zoom crop size (both now vary - see
+# CAPTURE_WIDTH/HEIGHT in cam_stream.py and the auto-zoom feature below).
+# NOTE: previously used to steer directly off the face bbox, but tracking a
+# face's small bbox turned normal detection jitter into large, erratic
+# ("darty") head corrections. Steering now always targets the body instead
+# (see BODY_TRACK_* below) - a bigger, steadier target - while face
+# detection/recognition continues to run for identification and greetings.
+HEAD_TRACK_PAN_GAIN = 0.3   # degrees per (reference-space) pixel of error
+HEAD_TRACK_TILT_GAIN = 0.25
+HEAD_TRACK_DEADZONE = 30    # (reference-space) pixels from center before tracking kicks in
+HEAD_TRACK_REFERENCE_W = 640.0
+HEAD_TRACK_REFERENCE_H = 480.0
+
+# Body tracking: Bill's head is always steered toward the detected
+# person's body (via a lightweight HOG person detector), not their face,
+# right up until they're identified. This avoids the erratic head darting
+# that face-bbox tracking caused. Gated by the same "Track faces" checkbox.
+BODY_TRACK_WORKING_WIDTH = 480    # downscale frame to this width before HOG (speed)
+BODY_TRACK_HEAD_BIAS = 0.15       # aim tilt near the top of the body bbox (~head area), not its vertical center
 
 # Auto-zoom on unknown face: gradually steps the digital zoom in (see
 # ZOOM_CROP_SCALES) when an unknown face is detected too small/far away to
@@ -297,9 +309,10 @@ class BillControlGUI:
         self._greeted = {}  # name → last greeting timestamp
         self._head_pan = 0.0   # current head pan (GUI slider coords)
         self._head_tilt = 0.0  # current head tilt (GUI slider coords)
-        self._face_tracking = False  # track detected faces with head movement
+        self._face_tracking = False  # track detected people (via body) with head movement
         self._tracking_locked = False  # prevent head moves during greeting
         self.zoom_level = 0  # digital zoom level (0-3), see ZOOM_CROP_SCALES
+        self._hog = None  # lazily-constructed HOG people detector, see _get_hog()
 
         # Auto-zoom-on-unknown-face state (see AUTO_ZOOM_* constants)
         self.auto_zoom_active = False       # True while auto-zoom is driving zoom_level
@@ -440,11 +453,15 @@ class BillControlGUI:
                                        variable=self.speed_var, orient=tk.HORIZONTAL)
         self.speed_slider.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=5)
 
-        # Drift trim (corrects rightward drift with left turn bias)
+        # Drift trim (manual angular bias correction, applied on top of
+        # yaw_offset in config.ini). Default is 0 - an A/B walk test on
+        # 2026-08-20 showed the previous +3.0 default caused Bill to drift
+        # left after a few seconds of walking, while trim=0 walked straight
+        # for the full test. Adjust here only if drift reappears.
         trim_frame = ttk.Frame(walk_frame)
         trim_frame.pack(fill=tk.X, pady=(5, 0))
         ttk.Label(trim_frame, text="Trim:").pack(side=tk.LEFT)
-        self.trim_var = tk.DoubleVar(value=3.0)  # slight left turn correction
+        self.trim_var = tk.DoubleVar(value=0.0)
         self.trim_slider = ttk.Scale(trim_frame, from_=-10, to=10,
                                       variable=self.trim_var, orient=tk.HORIZONTAL)
         self.trim_slider.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=5)
@@ -541,7 +558,7 @@ class BillControlGUI:
 
             self.face_track_var = tk.BooleanVar(value=False)
             self.face_track_toggle = ttk.Checkbutton(
-                face_frame, text="Track faces (move head)", variable=self.face_track_var,
+                face_frame, text="Track people (move head)", variable=self.face_track_var,
                 command=lambda: setattr(self, '_face_tracking', self.face_track_var.get()))
             self.face_track_toggle.pack(anchor=tk.W)
 
@@ -1007,10 +1024,21 @@ class BillControlGUI:
             self.face_status_label.configure(text="Disabled", foreground='gray')
 
     def _face_detect_and_greet(self, frame_rgb):
-        """Run face detection, track any face with head movement, auto-zoom
-        in on an unknown face to help recognize it, and greet known faces."""
+        """Run face detection/recognition for identification, greetings,
+        and auto-zoom (unchanged). Head steering always uses body tracking
+        instead of the face bbox - tracking a face directly caused erratic,
+        darty head movement (a small bbox turns small position jitter into
+        large angular corrections); a body is a bigger, steadier target."""
         results = self.face_rec.detect_and_recognize(frame_rgb)
-        if not results or not self.conn.connected:
+        if not self.conn.connected:
+            return
+
+        # --- Body Tracking: always steers the head, regardless of whether
+        # a face was found this cycle. Runs continuously until the person
+        # is identified, per the greeting logic below (which is unaffected).
+        self._body_track(frame_rgb)
+
+        if not results:
             return
 
         now = time.time()
@@ -1048,42 +1076,6 @@ class BillControlGUI:
             elif now - self._auto_zoom_recognized_time >= AUTO_ZOOM_RECOGNIZED_HOLD:
                 self._reset_auto_zoom(f"Recognized {name}, zooming back out")
 
-        # --- Face Tracking: move head to center the face ---
-        if self._face_tracking and not self._tracking_locked:
-            frame_h, frame_w = frame_rgb.shape[:2]
-            face_cx = (bbox[0] + bbox[2]) / 2.0
-            face_cy = (bbox[1] + bbox[3]) / 2.0
-            frame_cx = frame_w / 2.0
-            frame_cy = frame_h / 2.0
-
-            err_x = face_cx - frame_cx  # positive = face is to the right
-            err_y = face_cy - frame_cy  # positive = face is below center
-
-            # Rescale error into the reference pixel space the gains/deadzone
-            # were tuned against (see FACE_TRACK_REFERENCE_W/H), so tracking
-            # stays correctly calibrated whether frame_rgb is the full
-            # capture resolution or a smaller auto/manual zoom crop.
-            err_x *= FACE_TRACK_REFERENCE_W / frame_w
-            err_y *= FACE_TRACK_REFERENCE_H / frame_h
-
-            if abs(err_x) > FACE_TRACK_DEADZONE or abs(err_y) > FACE_TRACK_DEADZONE:
-                # Adjust head position (pan: positive _head_pan → cmd_pan negative → head right)
-                # err_x positive = face right of center = need to pan head right = increase _head_pan
-                pan_adj = err_x * FACE_TRACK_PAN_GAIN
-                tilt_adj = -err_y * FACE_TRACK_TILT_GAIN
-
-                self._head_pan = max(-70, min(70, self._head_pan + pan_adj))
-                self._head_tilt = max(-60, min(75, self._head_tilt + tilt_adj))
-
-                # Send head command (apply same transforms as _move_head)
-                cmd_pan = -self._head_pan
-                cmd_tilt = self._head_tilt + 35.0
-                self.conn.send_command(f"HEAD {cmd_pan:.1f} {cmd_tilt:.1f}")
-
-                # Update GUI sliders on main thread
-                self.root.after(0, lambda p=self._head_pan, t=self._head_tilt: (
-                    self.head_pan_var.set(p), self.head_tilt_var.set(t)))
-
         # --- Greeting: if face is recognized and centered enough ---
         if name != "Unknown" and name in FACE_GREETINGS:
             last = self._greeted.get(name, 0)
@@ -1106,6 +1098,97 @@ class BillControlGUI:
                     time.sleep(3.0)  # wait for action to finish
                     self._tracking_locked = False  # resume tracking
                 threading.Thread(target=_delayed_action, daemon=True).start()
+
+    def _steer_head_toward(self, cx, cy, frame_w, frame_h):
+        """Proportional head-steering logic used by body tracking. (cx, cy)
+        is the point to center the head on, in the same pixel coordinate
+        space as frame_w/frame_h."""
+        if not self._face_tracking or self._tracking_locked:
+            return
+
+        frame_cx = frame_w / 2.0
+        frame_cy = frame_h / 2.0
+
+        err_x = cx - frame_cx  # positive = target is to the right
+        err_y = cy - frame_cy  # positive = target is below center
+
+        # Rescale error into the reference pixel space the gains/deadzone
+        # were tuned against (see HEAD_TRACK_REFERENCE_W/H), so tracking
+        # stays correctly calibrated whether frame_w/h is the full capture
+        # resolution, a zoom crop, or the downscaled body-detection frame.
+        err_x *= HEAD_TRACK_REFERENCE_W / frame_w
+        err_y *= HEAD_TRACK_REFERENCE_H / frame_h
+
+        if abs(err_x) > HEAD_TRACK_DEADZONE or abs(err_y) > HEAD_TRACK_DEADZONE:
+            # Adjust head position (pan: positive _head_pan → cmd_pan negative → head right)
+            # err_x positive = target right of center = need to pan head right = increase _head_pan
+            pan_adj = err_x * HEAD_TRACK_PAN_GAIN
+            tilt_adj = -err_y * HEAD_TRACK_TILT_GAIN
+
+            self._head_pan = max(-70, min(70, self._head_pan + pan_adj))
+            self._head_tilt = max(-60, min(75, self._head_tilt + tilt_adj))
+
+            # Send head command (apply same transforms as _move_head)
+            cmd_pan = -self._head_pan
+            cmd_tilt = self._head_tilt + 35.0
+            self.conn.send_command(f"HEAD {cmd_pan:.1f} {cmd_tilt:.1f}")
+
+            # Update GUI sliders on main thread
+            self.root.after(0, lambda p=self._head_pan, t=self._head_tilt: (
+                self.head_pan_var.set(p), self.head_tilt_var.set(t)))
+
+    def _get_hog(self):
+        """Lazily construct and cache the HOG people detector (lightweight,
+        bundled with OpenCV - no model download needed)."""
+        if self._hog is None:
+            import cv2 as _cv2
+            hog = _cv2.HOGDescriptor()
+            hog.setSVMDetector(_cv2.HOGDescriptor_getDefaultPeopleDetector())
+            self._hog = hog
+        return self._hog
+
+    def _detect_largest_body(self, frame_rgb):
+        """Detect the largest person's body in the frame using HOG.
+        Returns (x1, y1, x2, y2) in frame_rgb's own coordinate space, or
+        None if no person is detected."""
+        import cv2 as _cv2
+        h, w = frame_rgb.shape[:2]
+        working_w = min(w, BODY_TRACK_WORKING_WIDTH)
+        scale = working_w / float(w)
+        working_h = max(1, int(h * scale))
+        small = _cv2.resize(frame_rgb, (working_w, working_h), interpolation=_cv2.INTER_LINEAR)
+
+        boxes, weights = self._get_hog().detectMultiScale(
+            small, winStride=(8, 8), padding=(8, 8), scale=1.05)
+        if len(boxes) == 0:
+            return None
+
+        # Pick the largest box by area (most prominent/closest person)
+        idx = max(range(len(boxes)), key=lambda i: boxes[i][2] * boxes[i][3])
+        x, y, bw, bh = boxes[idx]
+
+        # Rescale back to the original (un-downscaled) frame's coordinates
+        inv = 1.0 / scale
+        return (x * inv, y * inv, (x + bw) * inv, (y + bh) * inv)
+
+    def _body_track(self, frame_rgb):
+        """Fallback tracking used when no face is detected: follow a
+        person's body so Bill keeps facing them until they're close/aligned
+        enough for face recognition to take over. Gated by the same "Track
+        faces" checkbox as face tracking (checked inside _steer_head_toward)."""
+        if not self._face_tracking or self._tracking_locked:
+            return
+        bbox = self._detect_largest_body(frame_rgb)
+        if bbox is None:
+            return
+        x1, y1, x2, y2 = bbox
+        frame_h, frame_w = frame_rgb.shape[:2]
+        body_cx = (x1 + x2) / 2.0
+        # Aim tilt near the top of the body box (~head/upper-torso area)
+        # rather than its vertical center, so the head trends toward
+        # eye-level as the person gets closer instead of aiming at their waist.
+        body_cy = y1 + (y2 - y1) * BODY_TRACK_HEAD_BIAS
+        self._steer_head_toward(body_cx, body_cy, frame_w, frame_h)
 
     def _reset_auto_zoom(self, message=None):
         """Cancel any in-progress auto-zoom-on-unknown-face and return to
